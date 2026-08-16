@@ -126,7 +126,7 @@ FLAG_ON = 0x8D
 BLOCK_SIZE = 0x80
 LAST_CLONE_BLOCK = 0x00025880
 
-READ_END_TOKEN = b"Icom Inc.2B"
+READ_END_PREFIX = b"Icom Inc."
 MAKER_WRITE_TOKEN = b"Icom Inc.B2"
 
 # Exact address map returned in all three controlled full-read captures.
@@ -487,7 +487,7 @@ def read_clone(host, port, timeout):
                 blocks[block.address] = block
                 previous_address = block.address
             elif command == COMMAND_CLONE_END:
-                if payload != READ_END_TOKEN:
+                if not payload.startswith(READ_END_PREFIX):
                     raise RadioError("unexpected clone-read completion token: %r" % payload)
                 validate_clone_map(blocks)
                 return blocks
@@ -1035,3 +1035,4 @@ if __name__ == "__main__":
     except (RadioError, OSError, ValueError, KeyError) as error:
         print(styled("\nERROR: %s" % error, STYLE_BOLD, COLOR_RED), file=sys.stderr)
         sys.exit(1)
+        
