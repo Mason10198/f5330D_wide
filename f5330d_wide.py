@@ -13,12 +13,14 @@ Run with ``--help`` for command-line options.
 import argparse
 import base64
 import os
+import platform
 import re
 import socket
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 
@@ -75,13 +77,8 @@ def styled_prompt(text):
     return styled(text, STYLE_BOLD, COLOR_YELLOW)
 
 
-def show_screen(host, port):
-    """Clear an interactive terminal and draw the persistent radio status bar."""
-    if sys.stdout.isatty():
-        print("\033[2J\033[H", end="")
-    else:
-        print()
-
+def show_status(host, port):
+    """Print the target once without clearing earlier diagnostic output."""
     status = "f5330d_wide | %s:%d" % (host, port)
     print(styled(status, STYLE_BOLD, STYLE_REVERSE, COLOR_CYAN))
     print()
@@ -187,6 +184,7 @@ class Identity:
     product_code: str
     esn: str
     variant: str
+    data_length: int
 
 
 @dataclass(frozen=True)
@@ -204,6 +202,7 @@ class Snapshot:
 
     identity: Identity
     blocks: dict
+    read_completion_token: bytes
 
 
 # Wire protocol
@@ -382,6 +381,7 @@ def parse_identity(frame):
         product_code=fixed_ascii(data, 19, 23),
         esn=fixed_ascii(data, 41, 53),
         variant=fixed_ascii(data, 110, 113),
+        data_length=len(data),
     )
     validate_identity(identity)
     return identity
@@ -453,13 +453,27 @@ def read_clone(host, port, timeout):
     previous_address = -1
     with connect(host, port, timeout) as connection:
         stream = FrameStream(connection)
-        connection.sendall(
-            make_frame(REQUEST_PREFIX, COMMAND_READ_REQUEST, MODEL_CODE + b"\x00\x00")
-        )
-        expect_ack(stream, "clone-read request")
+        try:
+            connection.sendall(
+                make_frame(
+                    REQUEST_PREFIX,
+                    COMMAND_READ_REQUEST,
+                    MODEL_CODE + b"\x00\x00",
+                )
+            )
+            expect_ack(stream, "clone-read request")
+        except (OSError, RadioError) as error:
+            raise RadioError("clone read could not start: %s" % error) from error
 
         while True:
-            response = stream.receive()
+            try:
+                response = stream.receive()
+            except OSError as error:
+                last = "none" if previous_address < 0 else "0x%08X" % previous_address
+                raise RadioError(
+                    "clone read stopped after %d block(s); last address %s: %s"
+                    % (len(blocks), last, error)
+                ) from error
             if len(response) == 1:
                 raise RadioError("unexpected acknowledgement during clone read")
             command, payload = decode_frame(response, RESPONSE_PREFIX)
@@ -475,7 +489,7 @@ def read_clone(host, port, timeout):
                 if not payload.startswith(READ_END_PREFIX):
                     raise RadioError("unexpected clone-read completion token: %r" % payload)
                 validate_clone_map(blocks)
-                return blocks
+                return blocks, payload
             else:
                 raise RadioError("unexpected command 0x%02X during clone read" % command)
 
@@ -504,7 +518,8 @@ def validate_clone_map(blocks):
 def read_snapshot(host, port, timeout, retry_seconds=0.0):
     """Read radio identity and clone data using the CPS two-connection flow."""
     identity = identify_radio(host, port, timeout, retry_seconds)
-    return Snapshot(identity, read_clone(host, port, timeout))
+    blocks, completion_token = read_clone(host, port, timeout)
+    return Snapshot(identity, blocks, completion_token)
 
 
 def flag_state(snapshot):
@@ -645,21 +660,47 @@ def write_full_clone(host, port, timeout, blocks, progress=None):
     """Write the complete 1,202-block Maker Reserved image and commit it."""
     with connect(host, port, timeout) as connection:
         stream = FrameStream(connection)
-        connection.sendall(
-            make_frame(REQUEST_PREFIX, COMMAND_WRITE_REQUEST, MODEL_CODE + b"\x00\x00")
-        )
-        expect_ack(stream, "clone-write request")
+        try:
+            connection.sendall(
+                make_frame(
+                    REQUEST_PREFIX,
+                    COMMAND_WRITE_REQUEST,
+                    MODEL_CODE + b"\x00\x00",
+                )
+            )
+            expect_ack(stream, "clone-write request")
+        except (OSError, RadioError) as error:
+            raise RadioError("clone write could not start: %s" % error) from error
 
         total = len(WRITE_ADDRESSES)
         for completed, address in enumerate(WRITE_ADDRESSES, 1):
             block = blocks[address]
-            connection.sendall(make_clone_block_frame(block))
-            expect_ack(stream, "block 0x%08X" % block.address)
+            try:
+                connection.sendall(make_clone_block_frame(block))
+                expect_ack(stream, "block 0x%08X" % block.address)
+            except (OSError, RadioError) as error:
+                raise RadioError(
+                    "clone write failed at block 0x%08X (%d/%d, %d%%): %s"
+                    % (
+                        block.address,
+                        completed,
+                        total,
+                        completed * 100 // total,
+                        error,
+                    )
+                ) from error
             if progress is not None:
                 progress(completed, total)
 
-        connection.sendall(make_frame(REQUEST_PREFIX, COMMAND_CLONE_END, MAKER_WRITE_TOKEN))
-        response = stream.receive()
+        try:
+            connection.sendall(
+                make_frame(REQUEST_PREFIX, COMMAND_CLONE_END, MAKER_WRITE_TOKEN)
+            )
+            response = stream.receive()
+        except (OSError, RadioError) as error:
+            raise RadioError(
+                "clone commit failed after all %d blocks: %s" % (total, error)
+            ) from error
         if len(response) == 1:
             raise RadioError("unexpected acknowledgement after clone commit")
         command, payload = decode_frame(response, RESPONSE_PREFIX)
@@ -749,7 +790,7 @@ class WriteProgress:
 
 
 def offer_to_open_cps():
-    """Offer to start CPS and return the result for the following screen."""
+    """Offer to start CPS in Maker Reserve mode."""
     if not DEFAULT_CPS_PATH.is_file():
         return None
 
@@ -785,20 +826,18 @@ def print_backup_instructions():
     print("  4. Close CS-F5330D before returning here.")
 
 
-def confirm_maker_reserved_backup(host, port):
+def confirm_maker_reserved_backup():
     """Require the operator to acknowledge the CPS recovery prerequisite."""
     print_backup_instructions()
     cps_result = offer_to_open_cps()
     if cps_result is not None:
-        show_screen(host, port)
         if cps_result == "opened":
             print(styled(
-                "CS-F5330D opened. Read and save the radio, then close CS-F5330D.\n",
+                "\nCS-F5330D opened. Read and save the radio, then close CS-F5330D.",
                 COLOR_CYAN,
             ))
         elif cps_result != "declined":
-            print(styled(cps_result + "\n", COLOR_RED))
-        print_backup_instructions()
+            print(styled("\n" + cps_result, COLOR_RED))
     return ask_yes_no(
         styled_prompt(
             "\nHave you saved the Maker Reserved .icf backup and closed CS-F5330D? [y/N]: ",
@@ -860,6 +899,7 @@ def build_parser():
         epilog=(
             "Examples:\n"
             "  %(prog)s\n"
+            "  %(prog)s --diagnose\n"
             "  %(prog)s BACKUP.icf\n"
             "  %(prog)s --icf BACKUP.icf\n"
             "  %(prog)s --host radio.local --port 53000 --icf BACKUP.icf"
@@ -889,6 +929,11 @@ def build_parser():
         metavar="FILE",
         help="fresh Maker Reserved ICF backup; prompted before writing if omitted",
     )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="read and report radio details without loading an ICF or writing",
+    )
     return parser
 
 
@@ -898,85 +943,201 @@ def styled_flag_state(state):
     return styled(state.upper(), STYLE_BOLD, color)
 
 
-def display_radio(snapshot, leading_blank=True):
-    state = flag_state(snapshot)
-    heading = ("\n" if leading_blank else "") + "Radio found"
+def display_runtime():
+    """Print portable environment details useful in copied bug reports."""
+    print("Runtime")
+    print("  Started:        %s" % datetime.now().astimezone().isoformat(timespec="seconds"))
+    print("  Python:         %s" % platform.python_version())
+    print("  Platform:       %s" % platform.platform())
+
+
+def display_identity(identity, leading_blank=True):
+    """Print every interpreted identity field without dumping the raw frame."""
+    heading = ("\n" if leading_blank else "") + "Radio identity"
     print(styled(heading, STYLE_BOLD, COLOR_CYAN))
-    print("  Model:          IC-F5330D/F6330D family")
-    print("  ESN:            %s" % snapshot.identity.esn)
-    print("  Variant:        %s" % snapshot.identity.variant)
+    print("  Family:         IC-F5330D/F6330D")
+    print("  Exact model:    Not identified by the current protocol mapping")
+    print("  Market:         Not identified (USA/EXP)")
+    print("  Model code:     %s" % identity.model_code.hex().upper())
+    print("  Product sig.:   %s" % (identity.product_code or "<blank>"))
+    print("  ESN:            %s" % identity.esn)
+    print("  Variant:        %s" % (identity.variant or "<blank>"))
+    print("  Identity data:  %d bytes" % identity.data_length)
+
+
+def contiguous_address_ranges(addresses):
+    """Group sorted clone addresses into ranges of adjacent 128-byte blocks."""
+    addresses = tuple(sorted(addresses))
+    if not addresses:
+        return ()
+    ranges = []
+    start = previous = addresses[0]
+    for address in addresses[1:]:
+        if address != previous + BLOCK_SIZE:
+            ranges.append((start, previous))
+            start = address
+        previous = address
+    ranges.append((start, previous))
+    return tuple(ranges)
+
+
+def display_clone_summary(snapshot, heading="Clone read complete"):
+    """Print clone geometry and flag details needed for compatibility reports."""
+    state = flag_state(snapshot)
+    flag_block = snapshot.blocks[FLAG_BLOCK_ADDRESS]
+    readable = len(snapshot.blocks)
+    print(styled("\n" + heading, STYLE_BOLD, COLOR_CYAN))
+    print("  Completion:     %r" % snapshot.read_completion_token)
+    print("  Completion hex: %s" % snapshot.read_completion_token.hex().upper())
+    print("  Read blocks:    %d of %d" % (readable, len(WRITE_ADDRESSES)))
+    print("  ICF-only:       %d blocks" % (len(WRITE_ADDRESSES) - readable))
+    print("  Address span:   0x%08X-0x%08X" % (
+        min(snapshot.blocks),
+        max(snapshot.blocks),
+    ))
+    print("  Readable ranges:")
+    for start, end in contiguous_address_ranges(snapshot.blocks):
+        count = (end - start) // BLOCK_SIZE + 1
+        print("    0x%08X-0x%08X  (%d blocks)" % (start, end, count))
+    print("  Flag address:   0x%08X (block 0x%08X + 0x%02X)" % (
+        FLAG_BLOCK_ADDRESS + FLAG_OFFSET,
+        FLAG_BLOCK_ADDRESS,
+        FLAG_OFFSET,
+    ))
+    print("  Flag byte:      0x%02X (bit 0 = %d)" % (
+        flag_block.data[FLAG_OFFSET],
+        1 if flag_block.data[FLAG_OFFSET] & FLAG_MASK else 0,
+    ))
+    print("  Block checksum: 0x%02X" % flag_block.checksum)
     label = styled("  Forced Narrow:", STYLE_BOLD, COLOR_CYAN)
     print("%s  %s" % (label, styled_flag_state(state)))
     return state
 
 
-def run(host, port, icf_path=None):
-    """Execute the guarded backup, read, write, and verification workflow."""
-    show_screen(host, port)
-    print(styled(
-        "--- IC-F5330D / IC-F6330D Wideband Unlock ---\n",
-        STYLE_BOLD,
-        COLOR_CYAN,
+def display_backup_summary(path, blocks):
+    """Print the validated ICF geometry without exposing programming contents."""
+    print(styled("\nMaker Reserved backup", STYLE_BOLD, COLOR_CYAN))
+    print("  Path:           %s" % path)
+    print("  ICF blocks:     %d" % len(blocks))
+    print("  Address span:   0x%08X-0x%08X" % (min(blocks), max(blocks)))
+
+
+def display_write_plan(before, write_blocks, target):
+    """Print the exact scope and protocol constants before operator approval."""
+    current_block = before.blocks[FLAG_BLOCK_ADDRESS]
+    target_block = write_blocks[FLAG_BLOCK_ADDRESS]
+    print(styled("\nWrite plan", STYLE_BOLD, COLOR_CYAN))
+    print("  Write blocks:   %d" % len(write_blocks))
+    print("  Address span:   0x%08X-0x%08X" % (
+        min(write_blocks),
+        max(write_blocks),
+    ))
+    print("  Completion:     %r" % MAKER_WRITE_TOKEN)
+    print("  Completion hex: %s" % MAKER_WRITE_TOKEN.hex().upper())
+    print("  Flag byte:      0x%02X -> 0x%02X" % (
+        current_block.data[FLAG_OFFSET],
+        target_block.data[FLAG_OFFSET],
+    ))
+    print("  Block checksum: 0x%02X -> 0x%02X" % (
+        current_block.checksum,
+        target_block.checksum,
+    ))
+    print("  Forced Narrow:  %s -> %s" % (
+        styled_flag_state(flag_state(before)),
+        styled_flag_state(target),
     ))
 
-    if not confirm_maker_reserved_backup(host, port):
-        print("No change made.")
-        return 0
 
-    if not icf_path:
-        show_screen(host, port)
-        print(styled("Select the Maker Reserved backup file.", STYLE_BOLD, COLOR_CYAN))
-    icf_path = choose_icf_path(icf_path)
-    if not icf_path:
-        print("No change made.")
-        return 0
-
-    show_screen(host, port)
-    print(styled("Validating Maker Reserved backup file...", COLOR_CYAN))
-    backup_path, icf_blocks = load_maker_reserved_icf(icf_path)
-
+def read_radio_with_diagnostics(host, port):
+    """Perform the CPS two-connection read while printing useful milestones."""
     print(styled("\nReading radio @ %s:%d..." % (host, port), COLOR_CYAN))
     try:
-        before = read_snapshot(host, port, DEFAULT_TIMEOUT)
+        identity = identify_radio(host, port, DEFAULT_TIMEOUT)
+        display_identity(identity)
+        print(styled("\nReading complete clone map...", COLOR_CYAN))
+        blocks, completion_token = read_clone(host, port, DEFAULT_TIMEOUT)
     except OSError as error:
         raise RadioError(
             "could not connect to radio at %s:%d. Check the address, Ethernet "
             "connection, radio power, and that CS-F5330D is closed. Details: %s"
             % (host, port, error)
-        )
+        ) from error
+    snapshot = Snapshot(identity, blocks, completion_token)
+    display_clone_summary(snapshot)
+    return snapshot
 
-    current = display_radio(before)
-    print(styled("\nValidating backup against the radio...", COLOR_CYAN))
-    validate_icf_against_radio(icf_blocks, before)
-    print(styled("\nBackup matches the radio: %s" % backup_path, COLOR_GREEN))
-    print(styled("\nWaiting for radio...", COLOR_CYAN))
+
+def wait_after_read(host, port, identity):
+    """Report and wait for the restart caused by a complete clone read."""
+    print(styled("\nWaiting for radio after clone read...", COLOR_CYAN))
     wait_for_radio_ready(
         host,
         port,
         DEFAULT_TIMEOUT,
         time.monotonic() + DEFAULT_RECONNECT_WAIT,
-        before.identity,
+        identity,
     )
+    print(styled("Radio is available.", COLOR_GREEN))
 
-    show_screen(host, port)
-    print(styled("Backup verified: %s" % backup_path, COLOR_GREEN))
-    display_radio(before)
+
+def run(host, port, icf_path=None, diagnose=False):
+    """Execute the guarded backup, read, write, and verification workflow."""
+    show_status(host, port)
+    print(styled(
+        "--- IC-F5330D / IC-F6330D Wideband Unlock ---\n",
+        STYLE_BOLD,
+        COLOR_CYAN,
+    ))
+    display_runtime()
+
+    if diagnose:
+        print(styled(
+            "\nDiagnostic mode is read-only. No ICF will be loaded and no data will be written.",
+            STYLE_BOLD,
+            COLOR_YELLOW,
+        ))
+        snapshot = read_radio_with_diagnostics(host, port)
+        wait_after_read(host, port, snapshot.identity)
+        print(styled(
+            "\nDiagnostic read completed. No data was written.",
+            STYLE_BOLD,
+            COLOR_GREEN,
+        ))
+        return 0
+
+    if not confirm_maker_reserved_backup():
+        print("\nNo change made.")
+        return 0
+
+    if not icf_path:
+        print(styled("\nSelect the Maker Reserved backup file.", STYLE_BOLD, COLOR_CYAN))
+    icf_path = choose_icf_path(icf_path)
+    if not icf_path:
+        print("\nNo change made.")
+        return 0
+
+    print(styled("\nValidating Maker Reserved backup file...", COLOR_CYAN))
+    backup_path, icf_blocks = load_maker_reserved_icf(icf_path)
+    display_backup_summary(backup_path, icf_blocks)
+
+    before = read_radio_with_diagnostics(host, port)
+    current = flag_state(before)
+    print(styled("\nValidating backup against the radio...", COLOR_CYAN))
+    validate_icf_against_radio(icf_blocks, before)
+    print(styled("\nBackup matches the radio: %s" % backup_path, COLOR_GREEN))
+    wait_after_read(host, port, before.identity)
 
     target = "off" if current == "on" else "on"
+    write_blocks = full_write_image(icf_blocks, before, target)
+    display_write_plan(before, write_blocks, target)
     if not ask_yes_no(
         styled_prompt(
             "\nTurn Forced Narrow %s? [y/N]: " % target.upper(),
         )
     ):
-        print("No change made.")
+        print("\nNo change made.")
         return 0
 
-    write_blocks = full_write_image(icf_blocks, before, target)
-    show_screen(host, port)
-    print(
-        "Forced Narrow:  %s -> %s"
-        % (styled_flag_state(current), styled_flag_state(target))
-    )
     progress = WriteProgress()
     progress.start()
     try:
@@ -996,8 +1157,8 @@ def run(host, port, icf_path=None):
         after.identity,
     )
 
-    show_screen(host, port)
-    display_radio(after, leading_blank=False)
+    display_identity(after.identity)
+    display_clone_summary(after, heading="Verification read complete")
     print(styled(
         "\nSuccess: Forced Narrow is %s. Verification passed." % target.upper(),
         STYLE_BOLD,
@@ -1012,7 +1173,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.icf and args.icf_file:
         parser.error("provide the ICF either positionally or with --icf, not both")
-    return run(args.host, args.port, args.icf or args.icf_file)
+    if args.diagnose and (args.icf or args.icf_file):
+        parser.error("--diagnose cannot be combined with an ICF file")
+    return run(
+        args.host,
+        args.port,
+        args.icf or args.icf_file,
+        diagnose=args.diagnose,
+    )
 
 
 if __name__ == "__main__":
@@ -1020,4 +1188,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except (RadioError, OSError, ValueError, KeyError) as error:
         print(styled("\nERROR: %s" % error, STYLE_BOLD, COLOR_RED), file=sys.stderr)
+        print(
+            "Copy the complete output from this run when reporting the problem.",
+            file=sys.stderr,
+        )
         sys.exit(1)

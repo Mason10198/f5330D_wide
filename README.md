@@ -86,6 +86,16 @@ python f5330d_wide.py
 Follow the prompts. You can browse for the `.icf`, paste its path, or drag the
 file into the terminal.
 
+To collect radio and protocol details without loading an ICF or writing data:
+
+```console
+python f5330d_wide.py --diagnose
+```
+
+Diagnostic mode performs a complete clone read, which restarts the radio, but
+does not write anything. Its continuous output is intended to be copied into a
+bug report.
+
 The backup can also be supplied directly:
 
 ```console
@@ -133,3 +143,36 @@ firmware revisions remain experimental.
 
 If a write is interrupted or the radio does not behave as expected, stop using
 the utility and restore the known-good Maker Reserved `.icf` with CS-F5330D.
+
+## Reporting another radio variant
+
+Start with the following information:
+
+- The exact model from the radio label: IC-F5330D or IC-F6330D
+- USA or EXP version
+- Radio firmware version and CS-F5330D revision
+- The complete output from `python f5330d_wide.py --diagnose`
+- One Maker Reserved CPS read capture and the `.icf` saved from that same read
+
+To capture the read:
+
+1. Close this utility and start CS-F5330D with `EX4173A.exe /reserve`.
+2. Start Wireshark on the radio's Ethernet interface. An optional capture
+   filter is `host 192.168.0.1 and tcp port 53000`; substitute the radio's IP if
+   needed.
+3. In CPS, read the radio once and wait until the operation and radio restart
+   are complete.
+4. Stop the capture immediately, save it as `.pcapng`, and save the read data as
+   a native `.icf` without making edits.
+
+After that evidence has been reviewed, write compatibility can be confirmed
+with two additional, separate captures:
+
+1. Load the freshly read Maker Reserved `.icf`, make no changes, capture one CPS
+   write, and stop after CPS finishes and the radio restarts.
+2. Start a new capture, immediately read the radio back once, and save the
+   resulting `.icf` separately.
+
+Use stable power and Ethernet for every write. ICF and capture files can contain
+radio programming, identifiers, IP addresses, and other private information;
+share them privately and do not commit them to this repository.
