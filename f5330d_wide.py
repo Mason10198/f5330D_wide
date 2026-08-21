@@ -152,7 +152,8 @@ REQUIRED_ICF_HEADERS = {"MapRev": "3", "ENC": "1", "AdrBit": "32"}
 
 # Address-dependent checksum seeds recovered from CPS writes. They are needed
 # only for blocks absent from the radio's sparse read map. Readable blocks use
-# the target radio's own data and checksum, matching observed CPS behavior.
+# the target radio's current data and checksum. This intentionally preserves
+# live volatile state instead of replaying stale values from the backup.
 # Base85 keeps the per-address table compact and single-file.
 WRITE_CHECKSUM_SEEDS = base64.b85decode(
     '3Y47_r~sKA%0k7<O3F#eNXWAn&ZI{LlnjFliV}$lkN}4deg=gNgam^Ff(m*0hzNHFe*S&^eDs3@asqkzc=&hke*SI!bo6ucYVvvU'
