@@ -114,17 +114,21 @@ address to the computer.
 
 ## Built-in safeguards
 
-Before writing, the utility verifies the Maker Reserved file, radio identity,
-ESN, clone-memory layout, and readable programming data. It combines the backup
-with checksums read from the target radio, changes only Forced Narrow, and
-refuses to continue if the backup does not match.
+Before writing, the utility verifies the Maker Reserved file, radio model code,
+ESN, clone-memory boundaries, and readable programming data. Different radio
+variants can expose different sparse sets of readable blocks; the utility uses
+the map returned by the connected radio while rejecting blocks outside the
+known complete write image. It combines the backup with checksums read from the
+target radio, changes only Forced Narrow, and refuses to continue if the backup
+does not match.
 
 After writing, it waits for the radio to restart, reads it again, and reports
 success only when Forced Narrow has the requested value and no unexpected
 readable data changed.
 
 The protocol implementation was developed from CS-F5330D packet captures and
-tested in both directions on two variant `32B` radios. Other hardware and
+tested in both directions on two variant `32B` radios. Read captures from other
+variants are also used for compatibility checks, but untested hardware and
 firmware revisions remain experimental.
 
 If a write is interrupted or the radio does not behave as expected, stop using

@@ -116,35 +116,20 @@ COMMAND_COMMIT_RESPONSE = 0xE6
 # --------------------------------
 
 MODEL_CODE = bytes.fromhex("4171")
-PRODUCT_CODE = "5A68"
-EXPECTED_IDENTITY_LENGTH = 237
+MINIMUM_IDENTITY_DATA_LENGTH = 113
 
 FLAG_BLOCK_ADDRESS = 0x00000180
 FLAG_OFFSET = 0x0B
-FLAG_OFF = 0x8C
-FLAG_ON = 0x8D
+# Forced Narrow occupies bit 0; other radio options share this byte.
+FLAG_MASK = 0x01
 BLOCK_SIZE = 0x80
 LAST_CLONE_BLOCK = 0x00025880
 
 READ_END_PREFIX = b"Icom Inc."
 MAKER_WRITE_TOKEN = b"Icom Inc.B2"
 
-# Exact address map returned in all three controlled full-read captures.
-READ_RANGES = (
-    (0x00000000, 0x00000980),
-    (0x00000A00, 0x00000B80),
-    (0x0000A480, 0x0000CC00),
-    (0x0000F080, 0x00011400),
-    (0x00011600, 0x00016980),
-    (0x00016B00, 0x00016C80),
-    (0x00016E80, 0x00025900),
-)
-EXPECTED_READ_ADDRESSES = tuple(
-    address
-    for start, end in READ_RANGES
-    for address in range(start, end, BLOCK_SIZE)
-)
 WRITE_ADDRESSES = tuple(range(0x00000000, LAST_CLONE_BLOCK + BLOCK_SIZE, BLOCK_SIZE))
+WRITE_ADDRESS_SET = frozenset(WRITE_ADDRESSES)
 
 
 # Maker Reserved ICF encoding
@@ -383,15 +368,14 @@ def fixed_ascii(data, start, end):
 
 
 def parse_identity(frame):
-    """Parse and validate the fixed-format identity response."""
+    """Parse the stable identity fields used to bind a backup to a radio."""
     command, data = decode_frame(frame, RESPONSE_PREFIX)
     if command != COMMAND_IDENTIFY_RESPONSE:
         raise RadioError("expected E1 identity response, received 0x%02X" % command)
-    decoded_length = 4 + 1 + len(data) + 1
-    if decoded_length != EXPECTED_IDENTITY_LENGTH:
+    if len(data) < MINIMUM_IDENTITY_DATA_LENGTH:
         raise RadioError(
-            "identity response length changed: expected %d, received %d"
-            % (EXPECTED_IDENTITY_LENGTH, decoded_length)
+            "identity response is too short: expected at least %d data bytes, received %d"
+            % (MINIMUM_IDENTITY_DATA_LENGTH, len(data))
         )
     identity = Identity(
         model_code=data[0:2],
@@ -404,15 +388,16 @@ def parse_identity(frame):
 
 
 def validate_identity(identity):
+    """Accept this CPS family by its protocol model code and a valid ESN.
+
+    The four-character product-signature field is intentionally informational:
+    captures show ``5A68``, while otherwise valid family radios may leave it
+    blank. It is not a reliable compatibility discriminator.
+    """
     if identity.model_code != MODEL_CODE:
         raise RadioError(
             "unsupported radio model code %s (expected %s)"
             % (identity.model_code.hex().upper(), MODEL_CODE.hex().upper())
-        )
-    if identity.product_code != PRODUCT_CODE:
-        raise RadioError(
-            "unsupported product signature %r (expected %r)"
-            % (identity.product_code, PRODUCT_CODE)
         )
     if re.fullmatch(r"[0-9A-Z]{12}", identity.esn or "") is None:
         raise RadioError("radio returned an invalid or missing 12-character ESN")
@@ -463,7 +448,7 @@ def make_clone_block_frame(block):
 
 
 def read_clone(host, port, timeout):
-    """Read and validate the sparse 811-block clone map returned by the radio."""
+    """Read and validate the radio's complete sparse clone map."""
     blocks = {}
     previous_address = -1
     with connect(host, port, timeout) as connection:
@@ -496,17 +481,24 @@ def read_clone(host, port, timeout):
 
 
 def validate_clone_map(blocks):
-    """Require the exact address map established by controlled radio reads."""
+    """Validate a model-specific sparse read map against the full write image."""
     actual = tuple(sorted(blocks))
-    if actual != EXPECTED_READ_ADDRESSES:
-        missing = sorted(set(EXPECTED_READ_ADDRESSES) - set(actual))
-        extra = sorted(set(actual) - set(EXPECTED_READ_ADDRESSES))
-        detail = []
-        if missing:
-            detail.append("missing %d blocks (first 0x%08X)" % (len(missing), missing[0]))
-        if extra:
-            detail.append("received %d unknown blocks (first 0x%08X)" % (len(extra), extra[0]))
-        raise RadioError("full clone map differs from the captured model: %s" % "; ".join(detail))
+    if not actual:
+        raise RadioError("radio returned an empty clone map")
+
+    unsupported = sorted(set(actual) - WRITE_ADDRESS_SET)
+    if unsupported:
+        raise RadioError(
+            "radio returned clone data outside the supported write image "
+            "(first address 0x%08X)" % unsupported[0]
+        )
+    if actual[0] != 0 or actual[-1] != LAST_CLONE_BLOCK:
+        raise RadioError(
+            "radio returned an incomplete clone-map boundary "
+            "(0x%08X-0x%08X)" % (actual[0], actual[-1])
+        )
+    if FLAG_BLOCK_ADDRESS not in blocks:
+        raise RadioError("radio did not return the Forced Narrow clone block")
 
 
 def read_snapshot(host, port, timeout, retry_seconds=0.0):
@@ -518,23 +510,18 @@ def read_snapshot(host, port, timeout, retry_seconds=0.0):
 def flag_state(snapshot):
     block = snapshot.blocks[FLAG_BLOCK_ADDRESS]
     value = block.data[FLAG_OFFSET]
-    if value == FLAG_OFF:
-        return "off"
-    if value == FLAG_ON:
-        return "on"
-    raise RadioError(
-        "unknown Forced Narrow byte 0x%02X at address 0x%08X; refusing to continue"
-        % (value, FLAG_BLOCK_ADDRESS + FLAG_OFFSET)
-    )
+    return "on" if value & FLAG_MASK else "off"
 
 
 def modified_flag_block(block, target):
     if block.address != FLAG_BLOCK_ADDRESS or len(block.data) != BLOCK_SIZE:
         raise RadioError("wrong block supplied for Forced Narrow modification")
     old_value = block.data[FLAG_OFFSET]
-    new_value = FLAG_ON if target == "on" else FLAG_OFF
-    if old_value not in (FLAG_OFF, FLAG_ON):
-        raise RadioError("current Forced Narrow byte is not recognized")
+    if target not in ("off", "on"):
+        raise RadioError("invalid Forced Narrow target state")
+    new_value = (
+        old_value | FLAG_MASK if target == "on" else old_value & ~FLAG_MASK
+    )
     changed = bytearray(block.data)
     changed[FLAG_OFFSET] = new_value
     checksum = (block.checksum - (new_value - old_value)) & 0xFF
@@ -621,16 +608,15 @@ def validate_icf_against_radio(icf_blocks, snapshot):
             continue
         if address == FLAG_BLOCK_ADDRESS:
             # A backup remains valid after this utility has toggled the flag;
-            # every other byte and the live flag checksum must still match.
+            # every other byte and every unrelated bit must still match.
             backup_block = icf_blocks[address]
             same_except_flag = (
                 backup_block.data[:FLAG_OFFSET] == radio_block.data[:FLAG_OFFSET]
                 and backup_block.data[FLAG_OFFSET + 1:] == radio_block.data[FLAG_OFFSET + 1:]
+                and backup_block.data[FLAG_OFFSET] & ~FLAG_MASK
+                == radio_block.data[FLAG_OFFSET] & ~FLAG_MASK
             )
-            if (
-                same_except_flag
-                and radio_block.data[FLAG_OFFSET] in (FLAG_OFF, FLAG_ON)
-            ):
+            if same_except_flag:
                 continue
         backup_block = icf_blocks.get(address)
         if backup_block is None or backup_block.data != radio_block.data:
@@ -1035,4 +1021,3 @@ if __name__ == "__main__":
     except (RadioError, OSError, ValueError, KeyError) as error:
         print(styled("\nERROR: %s" % error, STYLE_BOLD, COLOR_RED), file=sys.stderr)
         sys.exit(1)
-        
