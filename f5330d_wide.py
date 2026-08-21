@@ -12,6 +12,7 @@ Run with ``--help`` for command-line options.
 
 import argparse
 import base64
+import hashlib
 import os
 import platform
 import re
@@ -114,6 +115,10 @@ COMMAND_COMMIT_RESPONSE = 0xE6
 
 MODEL_CODE = bytes.fromhex("4171")
 MINIMUM_IDENTITY_DATA_LENGTH = 113
+OBSERVED_VARIANT_PROFILES = {
+    "32B": "IC-F6330D USA (two tested radios)",
+    "411": "IC-F6330D USA, Main Unit Rev 1.2 (one reported radio)",
+}
 
 FLAG_BLOCK_ADDRESS = 0x00000180
 FLAG_OFFSET = 0x0B
@@ -136,6 +141,12 @@ ICF_RECORD_SIZE = 0x10
 ICF_XOR_KEY = bytes.fromhex("140A767131404A73734335291E6E1D20")
 RADIO_READ_NORMALIZED_ADDRESSES = frozenset((0x00000300,))
 CPS_LIVE_WRITE_ADDRESSES = frozenset((0x00000400,))
+# These bytes changed between otherwise matching Maker Reserved reads of
+# variant 32B and 411 radios. They are ignored only during backup comparison;
+# the full write image still uses the radio's current live block and checksum.
+VOLATILE_READ_BYTES = frozenset(
+    (0x0000A6D9, 0x0000A6EA, 0x0000A703, 0x0000A72B)
+)
 ICF_RECORD_PATTERN = re.compile(r"([0-9A-Fa-f]{8})([0-9A-Fa-f]{2})([0-9A-Fa-f]+)")
 REQUIRED_ICF_HEADERS = {"MapRev": "3", "ENC": "1", "AdrBit": "32"}
 
@@ -203,6 +214,16 @@ class Snapshot:
     identity: Identity
     blocks: dict
     read_completion_token: bytes
+
+
+@dataclass(frozen=True)
+class BackupValidation:
+    """Non-fatal exceptions observed while binding an ICF to a live radio."""
+
+    compared_blocks: int
+    skipped_blocks: tuple
+    volatile_differences: tuple
+    forced_narrow_difference: bool
 
 
 # Wire protocol
@@ -614,34 +635,62 @@ def load_maker_reserved_icf(path):
 
 def validate_icf_against_radio(icf_blocks, snapshot):
     """Bind the backup to the live radio before allowing a complete write."""
-    differences = []
-    for address, radio_block in snapshot.blocks.items():
+    skipped_blocks = []
+    volatile_differences = []
+    forced_narrow_difference = False
+    mismatched_blocks = set()
+    mismatched_bytes = []
+
+    for address, radio_block in sorted(snapshot.blocks.items()):
         if (
             address in RADIO_READ_NORMALIZED_ADDRESSES
             or address in CPS_LIVE_WRITE_ADDRESSES
         ):
+            skipped_blocks.append(address)
             continue
-        if address == FLAG_BLOCK_ADDRESS:
-            # A backup remains valid after this utility has toggled the flag;
-            # every other byte and every unrelated bit must still match.
-            backup_block = icf_blocks[address]
-            same_except_flag = (
-                backup_block.data[:FLAG_OFFSET] == radio_block.data[:FLAG_OFFSET]
-                and backup_block.data[FLAG_OFFSET + 1:] == radio_block.data[FLAG_OFFSET + 1:]
-                and backup_block.data[FLAG_OFFSET] & ~FLAG_MASK
-                == radio_block.data[FLAG_OFFSET] & ~FLAG_MASK
-            )
-            if same_except_flag:
-                continue
+
         backup_block = icf_blocks.get(address)
-        if backup_block is None or backup_block.data != radio_block.data:
-            differences.append(address)
-    if differences:
+        if backup_block is None:
+            mismatched_blocks.add(address)
+            continue
+
+        for offset, (backup_value, radio_value) in enumerate(
+            zip(backup_block.data, radio_block.data)
+        ):
+            if backup_value == radio_value:
+                continue
+            byte_address = address + offset
+            if byte_address in VOLATILE_READ_BYTES:
+                volatile_differences.append(byte_address)
+                continue
+            if byte_address == FLAG_BLOCK_ADDRESS + FLAG_OFFSET:
+                if backup_value & ~FLAG_MASK == radio_value & ~FLAG_MASK:
+                    forced_narrow_difference = True
+                    continue
+            mismatched_blocks.add(address)
+            mismatched_bytes.append((byte_address, backup_value, radio_value))
+
+    if mismatched_blocks:
+        first_block = min(mismatched_blocks)
+        detail = ""
+        if mismatched_bytes:
+            byte_address, backup_value, radio_value = mismatched_bytes[0]
+            detail = (
+                "; first byte 0x%08X is ICF 0x%02X, radio 0x%02X"
+                % (byte_address, backup_value, radio_value)
+            )
         raise RadioError(
             "Maker Reserved ICF does not match the radio in %d readable block(s), "
-            "first at 0x%08X; save a fresh backup and try again"
-            % (len(differences), differences[0])
+            "first at 0x%08X%s; save a fresh backup and try again"
+            % (len(mismatched_blocks), first_block, detail)
         )
+
+    return BackupValidation(
+        compared_blocks=len(snapshot.blocks) - len(skipped_blocks),
+        skipped_blocks=tuple(skipped_blocks),
+        volatile_differences=tuple(volatile_differences),
+        forced_narrow_difference=forced_narrow_difference,
+    )
 
 
 def full_write_image(icf_blocks, snapshot, target):
@@ -945,8 +994,15 @@ def styled_flag_state(state):
 
 def display_runtime():
     """Print portable environment details useful in copied bug reports."""
+    script_path = Path(__file__).resolve()
+    try:
+        script_hash = hashlib.sha256(script_path.read_bytes()).hexdigest()
+    except OSError:
+        script_hash = "<unavailable>"
     print("Runtime")
     print("  Started:        %s" % datetime.now().astimezone().isoformat(timespec="seconds"))
+    print("  Script:         %s" % script_path)
+    print("  Script SHA-256: %s" % script_hash)
     print("  Python:         %s" % platform.python_version())
     print("  Platform:       %s" % platform.platform())
 
@@ -962,6 +1018,10 @@ def display_identity(identity, leading_blank=True):
     print("  Product sig.:   %s" % (identity.product_code or "<blank>"))
     print("  ESN:            %s" % identity.esn)
     print("  Variant:        %s" % (identity.variant or "<blank>"))
+    print("  Observed as:    %s" % OBSERVED_VARIANT_PROFILES.get(
+        identity.variant,
+        "No reported hardware mapping",
+    ))
     print("  Identity data:  %d bytes" % identity.data_length)
 
 
@@ -1020,6 +1080,35 @@ def display_backup_summary(path, blocks):
     print("  Path:           %s" % path)
     print("  ICF blocks:     %d" % len(blocks))
     print("  Address span:   0x%08X-0x%08X" % (min(blocks), max(blocks)))
+
+
+def display_backup_validation(validation):
+    """Explain every allowed backup-comparison exception."""
+    print(styled("\nBackup comparison", STYLE_BOLD, COLOR_CYAN))
+    print("  Compared blocks: %d" % validation.compared_blocks)
+    if validation.skipped_blocks:
+        print("  Special blocks:")
+        for address in validation.skipped_blocks:
+            if address in RADIO_READ_NORMALIZED_ADDRESSES:
+                reason = "radio read is normalized; ICF value retained"
+            else:
+                reason = "radio supplies live value and checksum"
+            print("    0x%08X  %s" % (address, reason))
+    else:
+        print("  Special blocks: none")
+    if validation.volatile_differences:
+        addresses = ", ".join(
+            "0x%08X" % address for address in validation.volatile_differences
+        )
+        print("  Volatile bytes: %d (%s)" % (
+            len(validation.volatile_differences),
+            addresses,
+        ))
+    else:
+        print("  Volatile bytes: none changed")
+    print("  Flag difference: %s" % (
+        "allowed (bit 0 only)" if validation.forced_narrow_difference else "none",
+    ))
 
 
 def display_write_plan(before, write_blocks, target):
@@ -1123,7 +1212,8 @@ def run(host, port, icf_path=None, diagnose=False):
     before = read_radio_with_diagnostics(host, port)
     current = flag_state(before)
     print(styled("\nValidating backup against the radio...", COLOR_CYAN))
-    validate_icf_against_radio(icf_blocks, before)
+    validation = validate_icf_against_radio(icf_blocks, before)
+    display_backup_validation(validation)
     print(styled("\nBackup matches the radio: %s" % backup_path, COLOR_GREEN))
     wait_after_read(host, port, before.identity)
 
