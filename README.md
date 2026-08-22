@@ -2,7 +2,7 @@
 
 This tool creates a patched copy of Icom CS-F5330D Revision 1.50. The patched
 CPS exposes the radio's hidden, protected **Forced Narrow** setting through a
-visible Maker Reserved row.
+clearly labelled field under **Maker Reserved > Bandwidth**.
 
 It is intended for IC-F5330D and IC-F6330D radios that keep changing **Forced
 Narrow** back to `ON`.
@@ -29,11 +29,18 @@ Narrow** back to `ON`.
 - The radio connected with stable power and Ethernet
 - The computer configured so it can communicate with the radio's IP address
 
+If you do not have a copy of CS-F5330D V1.50, you can search the web for it
+like this: [Google search for **\"Icom CS-F5330D V1.50\"**](https://www.google.com/search?q=%22Icom+CS-F5330D+V1.50%22).
+
 The patcher checks the normal installation folder automatically:
 
 ```text
 C:\Program Files (x86)\Icom\CS-F5330D
 ```
+
+If CS-F5330D is installed somewhere else, the patcher asks for its location.
+You can enter the CS-F5330D folder, paste the full path to `EX4173A.exe`, or
+drag either one into the patcher window.
 
 ## Quick start
 
@@ -43,13 +50,22 @@ C:\Program Files (x86)\Icom\CS-F5330D
 2. Extract the entire ZIP to a normal writable folder, such as the Desktop.
 3. Open the extracted folder.
 4. Double-click **`PATCH-CPS.cmd`**.
-5. Wait for this message:
+5. The patcher automatically looks for CS-F5330D in its default installation
+   folder. If it cannot find the supported CPS there, enter the folder that
+   contains `EX4173A.exe` when prompted.
+6. If a verified patched copy already exists, the patcher gives you two choices:
+
+   - Press **Enter** to open the existing patched CPS immediately.
+   - Type **`R`** and press **Enter** to replace it with a freshly patched copy.
+
+7. On the first run, or after choosing `R`, wait for this message:
 
    ```text
-   Patched CPS created and verified successfully.
+   SUCCESS: Patched CPS created and verified.
    ```
 
-6. Press a key to close the patcher.
+8. Press **Enter** when prompted to open the patched CPS in **Maker Reserved**
+   mode.
 
 The patcher creates this new folder beside itself:
 
@@ -68,21 +84,23 @@ error, stop. Do not attempt to force the patch onto that CPS version.
 
 ### 2. Read and back up the radio
 
-Do this before changing any setting:
+The patched CPS opens automatically after Step 1. Do this before changing any
+setting:
 
-1. Open the generated `CS-F5330D-Forced-Narrow` folder.
-2. Double-click **`START-FORCED-NARROW-RESERVE.cmd`**.
-3. Confirm that CS-F5330D opens in **Maker Reserved** mode.
-4. Read the radio.
-5. As soon as the read finishes, save it as a native `.icf` file with an
+1. Confirm that **Maker Reserved** appears at the bottom of the left pane. If it
+   is missing, close CPS and use
+   `CS-F5330D-Forced-Narrow\START-FORCED-NARROW-RESERVE.cmd`.
+2. Read the radio. Do not begin with a blank file and do not open a codeplug
+   from another radio.
+3. As soon as the read finishes, save it as a native `.icf` file with an
    unmistakable name, for example:
 
    ```text
    ORIGINAL-MAKER-BACKUP-DO-NOT-EDIT.icf
    ```
 
-6. Copy that backup somewhere else for safekeeping.
-7. Use **Save As** to create a separate working file. Make changes only to the
+4. Copy that backup somewhere else for safekeeping.
+5. Use **Save As** to create a separate working file. Make changes only to the
    working copy.
 
 If you did not read the radio yourself and save this backup, do not continue.
@@ -91,18 +109,24 @@ If you did not read the radio yourself and save this backup, do not continue.
 
 You must turn off two related settings:
 
-1. In **Maker Reserved**, find **Set Mode Access** and set it to `OFF`.
+1. Select **Maker Reserved** in the left pane and scroll to the **Bandwidth**
+   section at the bottom. Set **Forced Narrow** to `OFF`.
 
-   In this patched CPS only, **Set Mode Access is a proxy for the protected
-   Forced Narrow setting**. It no longer edits the real Set Mode Access option.
+   The patched row appears below **Set Mode Access**, which remains a separate,
+   unchanged setting:
 
-2. Open **Common > Common > Others**.
-3. Set the ordinary **Forced Narrow** row to `OFF`.
-4. Open the desired analog memory channels and set **Bandwidth** to `Wide` where
+   ![Protected Forced Narrow row highlighted under Maker Reserved Bandwidth](_internal/images/1.png)
+
+2. Expand **Common** in the left pane, select its **Common** page, and scroll to
+   **Others**. Set this ordinary **Forced Narrow** row to `OFF` as well:
+
+   ![Ordinary Forced Narrow row highlighted under Common, Common, Others](_internal/images/2.png)
+
+3. Open the desired analog memory channels and set **Bandwidth** to `Wide` where
    appropriate.
-5. Recheck all of the following before writing:
+4. Recheck all of the following before writing:
 
-   - Maker Reserved proxy (**Set Mode Access**) is `OFF`
+   - **Maker Reserved > Bandwidth > Forced Narrow** is `OFF`
    - Ordinary **Forced Narrow** is `OFF`
    - Frequencies are correct
    - Desired analog channels are set to `Wide`
@@ -119,11 +143,26 @@ You must turn off two related settings:
 7. Read the radio again using the patched Maker Reserved CPS.
 8. Confirm that both of these still show `OFF`:
 
-   - Maker Reserved proxy (**Set Mode Access**)
+   - **Maker Reserved > Bandwidth > Forced Narrow**
    - **Common > Common > Others > Forced Narrow**
 
 If either setting returns to `ON`, stop testing and do not assume the radio is
 operating wideband.
+
+> [!NOTE]
+> ## This should normally be a one-time change
+>
+> After the protected setting is written successfully, you should not need to
+> run the patched CPS again unless something later overwrites or resets the
+> radio's Maker Reserved data.
+>
+> Possible examples include restoring a Maker Reserved file, service-level
+> programming, or another operation that rewrites that memory area. A firmware
+> update might also affect it, but that has **not been verified**. There is no
+> evidence here that a normal firmware update definitely resets the setting.
+>
+> If the radio begins forcing narrowband again, read it with the patched CPS and
+> check both Forced Narrow fields before writing anything.
 
 ## Restore the original radio data
 
@@ -141,15 +180,20 @@ patched CPS in Maker Reserved mode for restoration.
 
 ## Common problems
 
-### The patcher says the executable hash is unsupported
+### The patcher says a file hash is unsupported
 
 The installed CPS is not the exact supported Revision 1.50 build. Nothing was
-patched. Do not substitute another executable or remove the hash check.
+patched. Do not substitute another file or remove the hash check.
 
 ### The patched output folder already exists
 
-Running `PATCH-CPS.cmd` again verifies the existing patched CPS, builds a fresh
-copy, and replaces the old generated folder automatically.
+Running `PATCH-CPS.cmd` again verifies the existing patched CPS and asks what to
+do. Press **Enter** to launch the existing copy, or type **`R`** and press
+**Enter** to build a fresh copy and replace it safely.
+
+If it finds an earlier verified build that used **Set Mode Access** for the
+protected setting, it does not offer to launch that obsolete build. It safely
+replaces it with the current patch, which leaves **Set Mode Access** untouched.
 
 The patcher will not delete unexpected files. If it finds a backup, codeplug, or
 anything else that was not part of the generated CPS, it stops and lists those
@@ -166,10 +210,10 @@ enable Maker Reserved mode.
 
 ### Windows warns about the patched executable
 
-Changing four bytes invalidates Icom's original digital signature. Windows or
+Changing two bytes invalidates Icom's original digital signature. Windows or
 security software may therefore warn about the copied executable. Continue only
-if the patcher reported successful verification and the patched SHA-256 matches
-the value documented below.
+if the patcher reported successful verification and both patched SHA-256 values
+match those documented below.
 
 ## Why this patch is necessary
 
@@ -185,66 +229,87 @@ tested radios.
 
 CS-F5330D already contains a native `MakerReservedSetting.ForcedNarrow`
 property, including its getter, setter, serialization, model-specific handling,
-and write behavior. The software simply does not provide a normal visible row
-for it.
+and write behavior. The software simply does not expose it as a clearly labelled
+field.
 
 Using that native property is preferable to independently reproducing Icom's
 undocumented clone protocol. Different radio revisions can expose different
 memory layouts, while CPS already knows how to prepare and write the appropriate
 Maker Reserved image.
 
+## What happens to Show Setting
+
+Revision 1.50 does not contain an unused Boolean row that can safely be turned
+into a new control. The patch therefore repurposes **Maker Reserved > Bandwidth
+> Show Setting**, as that is the least disruptive existing field.
+
+In the patched CPS, that row is labelled **Forced Narrow** and edits the
+protected Forced Narrow value. The original Show Setting value remains in the
+radio data, but it cannot be changed through the patched copy. Use the untouched
+original CPS if you specifically need to edit Show Setting.
+
+Except for the repurposed Show Setting row, **Set Mode Access and all other
+visible fields retain their original behavior.**
+
 ## How the patch works
 
-The Maker Reserved UI normally connects its visible **Set Mode Access** row to:
+The Maker Reserved **Show Setting** row normally calls:
 
 ```text
-get_SetModeAccess()
-set_SetModeAccess(Boolean)
+get_ShowSetting()
+set_ShowSetting(Boolean)
 ```
 
-The patch redirects that row to the native hidden methods:
+The patch redirects it to:
 
 ```text
 get_ForcedNarrow()
 set_ForcedNarrow(Boolean)
 ```
 
-It changes two .NET method tokens—four executable bytes total:
+It changes two .NET method-token operands—two executable bytes total:
 
 | File offset | Original bytes | Patched bytes |
 |---:|---:|---:|
-| `0x00097F4C` | `0D 22` | `B5 20` |
-| `0x00097F5D` | `0E 22` | `B6 20` |
+| `0x00097F6C` | `B7 20` | `B5 20` |
+| `0x00097F7D` | `B8 20` | `B6 20` |
+
+The patch also changes the copied English UI overlay's label for that row from
+**Show Setting** to **Forced Narrow**. This makes the control accurately
+describe the value it reads and writes. The original installed CPS remains
+untouched.
 
 No radio firmware is modified. The patcher itself does not read, write, or
 connect to the radio.
 
 ## Supported CPS and verification
 
-The patcher accepts only this exact executable:
+The patcher accepts only these exact Revision 1.50 files:
 
 | Property | Required value |
 |---|---|
 | CPS revision | 1.50 |
 | Executable version | 1.5.0.35 |
-| Filename | `EX4173A.exe` |
-| Original SHA-256 | `3F89CC6B042E1908B94F7146AF8235F8B5D585C028B5AEB6056BF79E353B08B2` |
+| Original executable SHA-256 | `3F89CC6B042E1908B94F7146AF8235F8B5D585C028B5AEB6056BF79E353B08B2` |
+| Original English overlay SHA-256 | `224FEF351BAA157FB7973F374B3D3CF98ADD7F5A33D49F6B96960186F7F35697` |
 
-Expected patched SHA-256:
+Expected patched SHA-256 values:
 
 ```text
-8FF562856D6B26254D1A9205A5DAB0576C7F914B3972505E6808D9809518E245
+EX4173A.exe:       82CFEA2FF94C6801DC05FB5F64AC5BDBEAE823BA829B026B54D551B228D3B8DA
+EX4173AL_ENG.OVL:  C01A18516E98668A75186C9187375DCB3D39FA715CA846EF254FF446AA69FE36
 ```
 
 The strict hashes prevent fixed offsets from being applied to a different CPS
 build. The patcher:
 
-1. Verifies the original executable.
+1. Verifies the original executable and English UI overlay.
 2. Copies the complete CPS folder to a temporary location.
 3. Verifies the original bytes at both patch locations.
-4. Changes the four bytes.
-5. Verifies the complete patched executable hash.
-6. Publishes the output folder only after every check succeeds.
+4. Changes the two bytes.
+5. Replaces exactly one expected English label.
+6. Verifies both complete patched-file hashes.
+7. Publishes the output folder only after every check succeeds.
 
 The original installed CPS is never modified. To uninstall the patched copy,
 close CPS and delete the generated `CS-F5330D-Forced-Narrow` folder.
