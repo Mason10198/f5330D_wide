@@ -22,7 +22,7 @@ $DefaultInstallFolder = 'C:\Program Files (x86)\Icom\CS-F5330D'
 $PackageRoot = Split-Path -Path $PSScriptRoot -Parent
 
 if ([string]::IsNullOrWhiteSpace($OutputFolder)) {
-    $OutputFolder = Join-Path $PackageRoot 'CS-F5330D-Forced-Narrow'
+    $OutputFolder = Join-Path $PackageRoot 'PATCHED-CS-F5330D'
 }
 
 function Get-Sha256([string]$Path) {

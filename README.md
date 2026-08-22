@@ -70,7 +70,7 @@ drag either one into the patcher window.
 The patcher creates this new folder beside itself:
 
 ```text
-CS-F5330D-Forced-Narrow
+PATCHED-CS-F5330D
 ```
 
 The original Icom installation is not changed.
@@ -89,7 +89,7 @@ setting:
 
 1. Confirm that **Maker Reserved** appears at the bottom of the left pane. If it
    is missing, close CPS and use
-   `CS-F5330D-Forced-Narrow\START-FORCED-NARROW-RESERVE.cmd`.
+   `PATCHED-CS-F5330D\START-FORCED-NARROW-RESERVE.cmd`.
 2. Read the radio. Do not begin with a blank file and do not open a codeplug
    from another radio.
 3. As soon as the read finishes, save it as a native `.icf` file with an
@@ -312,7 +312,7 @@ build. The patcher:
 7. Publishes the output folder only after every check succeeds.
 
 The original installed CPS is never modified. To uninstall the patched copy,
-close CPS and delete the generated `CS-F5330D-Forced-Narrow` folder.
+close CPS and delete the generated `PATCHED-CS-F5330D` folder.
 
 ## RF verification
 
