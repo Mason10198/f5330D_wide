@@ -93,6 +93,26 @@ function Test-PatchedOutput([string]$Folder) {
     return (Get-Sha256 $Executable).ToUpperInvariant() -eq $ExpectedPatchedHash
 }
 
+function Get-UnexpectedOutputFiles([string]$Source, [string]$Output) {
+    $Allowed = @{}
+    $SourcePrefix = $Source.TrimEnd('\') + '\'
+    foreach ($File in Get-ChildItem -LiteralPath $Source -File -Recurse -Force) {
+        $RelativePath = $File.FullName.Substring($SourcePrefix.Length)
+        $Allowed[$RelativePath] = $true
+    }
+    $Allowed['START-FORCED-NARROW-RESERVE.cmd'] = $true
+
+    $Unexpected = @()
+    $OutputPrefix = $Output.TrimEnd('\') + '\'
+    foreach ($File in Get-ChildItem -LiteralPath $Output -File -Recurse -Force) {
+        $RelativePath = $File.FullName.Substring($OutputPrefix.Length)
+        if (-not $Allowed.ContainsKey($RelativePath)) {
+            $Unexpected += $RelativePath
+        }
+    }
+    return @($Unexpected)
+}
+
 Write-Host 'CS-F5330D Forced Narrow CPS Patcher' -ForegroundColor Cyan
 Write-Host 'Creates a separate patched copy; the original installation is not modified.'
 Write-Host ''
@@ -135,16 +155,21 @@ if ($ResolvedOutput.StartsWith($ResolvedSource + '\', [StringComparison]::Ordina
     throw 'The output folder cannot be placed inside the original CPS folder.'
 }
 
+$ReplaceExisting = $false
 if (Test-Path -LiteralPath $ResolvedOutput) {
-    if (Test-PatchedOutput $ResolvedOutput) {
-        Write-ReserveLauncher $ResolvedOutput
-        Write-Host ''
-        Write-Host 'The verified patched CPS already exists:' -ForegroundColor Green
-        Write-Host $ResolvedOutput
-        Write-Host "Patched SHA-256: $ExpectedPatchedHash"
-        exit 0
+    if (-not (Test-PatchedOutput $ResolvedOutput)) {
+        throw "The output folder already exists but is not the verified patched build:`n$ResolvedOutput"
     }
-    throw "The output folder already exists but is not the verified patched build:`n$ResolvedOutput"
+
+    $UnexpectedFiles = @(Get-UnexpectedOutputFiles $ResolvedSource $ResolvedOutput)
+    if ($UnexpectedFiles.Count -gt 0) {
+        $FileList = ($UnexpectedFiles | ForEach-Object { "  $_" }) -join "`n"
+        throw "The existing patched folder contains files that would be deleted:`n$FileList`nMove those files somewhere safe, then run the patcher again."
+    }
+
+    $ReplaceExisting = $true
+    Write-Host 'A verified patched CPS already exists and will be replaced with a fresh copy.' -ForegroundColor Yellow
+    Write-Host $ResolvedOutput
 }
 
 $OutputParent = Split-Path -Path $ResolvedOutput -Parent
@@ -153,6 +178,7 @@ if (-not (Test-Path -LiteralPath $OutputParent -PathType Container)) {
 }
 
 $TemporaryOutput = Join-Path $OutputParent ('.csf5330d-patch-' + [Guid]::NewGuid().ToString('N'))
+$PreviousOutput = $null
 
 try {
     New-Item -ItemType Directory -Path $TemporaryOutput | Out-Null
@@ -204,7 +230,34 @@ try {
     }
 
     Write-ReserveLauncher $TemporaryOutput
-    Move-Item -LiteralPath $TemporaryOutput -Destination $ResolvedOutput
+
+    if ($ReplaceExisting) {
+        if (-not (Test-PatchedOutput $ResolvedOutput)) {
+            throw 'The existing patched executable changed while the replacement was being built.'
+        }
+        $UnexpectedFiles = @(Get-UnexpectedOutputFiles $ResolvedSource $ResolvedOutput)
+        if ($UnexpectedFiles.Count -gt 0) {
+            throw 'New files appeared in the existing patched folder; replacement was cancelled.'
+        }
+
+        $PreviousOutput = Join-Path $OutputParent ('.csf5330d-old-' + [Guid]::NewGuid().ToString('N'))
+        Move-Item -LiteralPath $ResolvedOutput -Destination $PreviousOutput
+        try {
+            Move-Item -LiteralPath $TemporaryOutput -Destination $ResolvedOutput
+        }
+        catch {
+            if (-not (Test-Path -LiteralPath $ResolvedOutput)) {
+                Move-Item -LiteralPath $PreviousOutput -Destination $ResolvedOutput
+                $PreviousOutput = $null
+            }
+            throw
+        }
+        Remove-Item -LiteralPath $PreviousOutput -Recurse -Force
+        $PreviousOutput = $null
+    }
+    else {
+        Move-Item -LiteralPath $TemporaryOutput -Destination $ResolvedOutput
+    }
 
     Write-Host ''
     Write-Host 'Patched CPS created and verified successfully.' -ForegroundColor Green
@@ -218,6 +271,9 @@ try {
 catch {
     if (Test-Path -LiteralPath $TemporaryOutput) {
         Remove-Item -LiteralPath $TemporaryOutput -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($PreviousOutput -and (Test-Path -LiteralPath $PreviousOutput) -and -not (Test-Path -LiteralPath $ResolvedOutput)) {
+        Move-Item -LiteralPath $PreviousOutput -Destination $ResolvedOutput -ErrorAction SilentlyContinue
     }
     throw
 }

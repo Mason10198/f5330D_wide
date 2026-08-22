@@ -148,10 +148,15 @@ patched. Do not substitute another executable or remove the hash check.
 
 ### The patched output folder already exists
 
-If it contains the verified patched CPS, running `PATCH-CPS.cmd` again is safe.
-If it is incomplete or does not have the expected hash, the patcher refuses to
-overwrite it. Rename the folder for investigation or remove it only after
-confirming it contains no backups or other files you need.
+Running `PATCH-CPS.cmd` again verifies the existing patched CPS, builds a fresh
+copy, and replaces the old generated folder automatically.
+
+The patcher will not delete unexpected files. If it finds a backup, codeplug, or
+anything else that was not part of the generated CPS, it stops and lists those
+files. Move them somewhere safe and run the patcher again.
+
+If the existing executable is incomplete or does not have the expected hash,
+the patcher also refuses to overwrite it.
 
 ### Maker Reserved is not visible
 
