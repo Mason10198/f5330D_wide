@@ -5,9 +5,10 @@ Before using this utility, start CS-F5330D with ``/reserve``, read the radio,
 and save a fresh Maker Reserved ``.icf`` backup. The default radio connection
 is 192.168.0.1:53000; use ``--host`` and ``--port`` to override it.
 
-The utility verifies the backup against the radio, writes the complete clone
-image with only the requested flag changed, and performs a full readback check.
-Run with ``--help`` for command-line options.
+On validated layouts, the utility verifies the backup against the radio, writes
+the complete clone image with only the requested flag changed, and performs a
+full readback check. Other layouts remain available in read-only diagnostic
+mode. Run with ``--help`` for command-line options.
 """
 
 import argparse
@@ -120,9 +121,19 @@ OBSERVED_VARIANT_PROFILES = {
     "411": "IC-F6330D USA, Main Unit Rev 1.2 (one reported radio)",
 }
 
+# The protected Forced Narrow field is not at the same logical location on all
+# radios that share this clone protocol. Only mappings proven by a real toggle
+# and an independent CPS read belong here. Variant 411 accepts and retains the
+# 32B candidate bit, but CPS continues to report Forced Narrow ON.
+VALIDATED_FLAG_VARIANTS = frozenset(("32B",))
+INVALIDATED_FLAG_NOTES = {
+    "411": "0x0000018B changes and persists, but CPS still reports ON",
+}
+
 FLAG_BLOCK_ADDRESS = 0x00000180
 FLAG_OFFSET = 0x0B
-# Forced Narrow occupies bit 0; other radio options share this byte.
+# On validated variant 32B, Forced Narrow occupies bit 0; other radio options
+# share this byte. This address is only a diagnostic candidate on other layouts.
 FLAG_MASK = 0x01
 BLOCK_SIZE = 0x80
 LAST_CLONE_BLOCK = 0x00025880
@@ -544,7 +555,23 @@ def read_snapshot(host, port, timeout, retry_seconds=0.0):
     return Snapshot(identity, blocks, completion_token)
 
 
+def require_validated_flag_mapping(identity):
+    """Refuse to interpret or write a field not proven for this radio layout."""
+    if identity.variant in VALIDATED_FLAG_VARIANTS:
+        return
+    detail = INVALIDATED_FLAG_NOTES.get(
+        identity.variant,
+        "no independent CPS-visible toggle has established its location",
+    )
+    raise RadioError(
+        "Forced Narrow mapping is not validated for protocol variant %s (%s); "
+        "write refused"
+        % (identity.variant or "<blank>", detail)
+    )
+
+
 def flag_state(snapshot):
+    require_validated_flag_mapping(snapshot.identity)
     block = snapshot.blocks[FLAG_BLOCK_ADDRESS]
     value = block.data[FLAG_OFFSET]
     return "on" if value & FLAG_MASK else "off"
@@ -696,6 +723,7 @@ def validate_icf_against_radio(icf_blocks, snapshot):
 
 def full_write_image(icf_blocks, snapshot, target):
     """Merge the ICF with target-radio readback exactly as observed from CPS."""
+    require_validated_flag_mapping(snapshot.identity)
     blocks = dict(icf_blocks)
     for address, radio_block in snapshot.blocks.items():
         if address not in RADIO_READ_NORMALIZED_ADDRESSES:
@@ -1044,8 +1072,8 @@ def contiguous_address_ranges(addresses):
 
 def display_clone_summary(snapshot, heading="Clone read complete"):
     """Print clone geometry and flag details needed for compatibility reports."""
-    state = flag_state(snapshot)
     flag_block = snapshot.blocks[FLAG_BLOCK_ADDRESS]
+    mapping_validated = snapshot.identity.variant in VALIDATED_FLAG_VARIANTS
     readable = len(snapshot.blocks)
     print(styled("\n" + heading, STYLE_BOLD, COLOR_CYAN))
     print("  Completion:     %r" % snapshot.read_completion_token)
@@ -1060,19 +1088,32 @@ def display_clone_summary(snapshot, heading="Clone read complete"):
     for start, end in contiguous_address_ranges(snapshot.blocks):
         count = (end - start) // BLOCK_SIZE + 1
         print("    0x%08X-0x%08X  (%d blocks)" % (start, end, count))
-    print("  Flag address:   0x%08X (block 0x%08X + 0x%02X)" % (
+    label = "Flag address" if mapping_validated else "Candidate addr."
+    print("  %-15s 0x%08X (block 0x%08X + 0x%02X)" % (
+        label + ":",
         FLAG_BLOCK_ADDRESS + FLAG_OFFSET,
         FLAG_BLOCK_ADDRESS,
         FLAG_OFFSET,
     ))
-    print("  Flag byte:      0x%02X (bit 0 = %d)" % (
+    label = "Flag byte" if mapping_validated else "Candidate byte"
+    print("  %-15s 0x%02X (bit 0 = %d)" % (
+        label + ":",
         flag_block.data[FLAG_OFFSET],
         1 if flag_block.data[FLAG_OFFSET] & FLAG_MASK else 0,
     ))
     print("  Block checksum: 0x%02X" % flag_block.checksum)
     label = styled("  Forced Narrow:", STYLE_BOLD, COLOR_CYAN)
-    print("%s  %s" % (label, styled_flag_state(state)))
-    return state
+    if mapping_validated:
+        state = flag_state(snapshot)
+        print("%s  %s" % (label, styled_flag_state(state)))
+        return state
+    print("%s  %s" % (label, styled("UNKNOWN", STYLE_BOLD, COLOR_YELLOW)))
+    note = INVALIDATED_FLAG_NOTES.get(
+        snapshot.identity.variant,
+        "no validated field mapping for this protocol variant",
+    )
+    print("  Mapping status: NOT VALIDATED (%s)" % note)
+    return None
 
 
 def display_backup_summary(path, blocks):
@@ -1211,6 +1252,9 @@ def run(host, port, icf_path=None, diagnose=False):
     display_backup_summary(backup_path, icf_blocks)
 
     before = read_radio_with_diagnostics(host, port)
+    if before.identity.variant not in VALIDATED_FLAG_VARIANTS:
+        wait_after_read(host, port, before.identity)
+        require_validated_flag_mapping(before.identity)
     current = flag_state(before)
     print(styled("\nValidating backup against the radio...", COLOR_CYAN))
     validation = validate_icf_against_radio(icf_blocks, before)

@@ -4,6 +4,10 @@
 protected **Forced Narrow** setting on Icom IC-F5330D and IC-F6330D radios over
 Ethernet.
 
+Writing is currently enabled only for the validated protocol variant `32B`.
+Other layouts can be inspected with diagnostic mode, but the utility refuses to
+write until their Forced Narrow field location is independently verified.
+
 ## Why this tool exists
 
 On affected radios, **Forced Narrow** is held on by protected programming data.
@@ -144,17 +148,24 @@ After writing, it waits for the radio to restart, reads it again, and reports
 success only when Forced Narrow has the requested value and no unexpected
 readable data changed.
 
+Protocol compatibility does not prove that the protected setting has the same
+location on every layout. A real variant `411` utility test changed candidate
+byte `0x18B` from `0x8F` to `0x8E`; the radio accepted it, retained it, and
+passed a complete readback, but CPS still reported Forced Narrow ON. The `32B`
+field mapping is therefore invalid for `411`. The utility reports the raw
+candidate byte in diagnostic mode but refuses to write unvalidated variants.
+
 The protocol implementation was developed from CS-F5330D packet captures and
-tested in both directions on two variant `32B` radios. Read captures from other
-variants are also used for compatibility checks, but untested hardware and
-firmware revisions remain experimental.
+tested in both directions on two variant `32B` radios. The read/write transport
+also works on the observed `411` radio, but its Forced Narrow field has not yet
+been located. Untested hardware and firmware revisions remain experimental.
 
 Observed profiles currently include:
 
 | Reported radio | Protocol variant | Product signature | Read token | Read blocks | OFF byte | Evidence |
 |---|---:|---:|---|---:|---:|---|
 | IC-F6330D USA, two tested radios | `32B` | `5A68` | `Icom Inc.2B` | 811 | `0x8C` | Utility writes tested |
-| IC-F6330D USA, Main Unit Rev 1.2 | `411` | `5A68` | `Icom Inc.11` | 1,041 | `0x8E` | CPS read/write validated |
+| IC-F6330D USA, Main Unit Rev 1.2 | `411` | `5A68` | `Icom Inc.11` | 1,041 | Unknown | Protocol validated; `0x18B` mapping disproven |
 
 These are observations, not identifiers guaranteed by Icom. No F5330D or EXP
 profile has been captured yet.
