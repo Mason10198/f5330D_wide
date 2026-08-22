@@ -51,6 +51,9 @@ Any other executable is rejected without modification.
 5. When complete, open the generated `CS-F5330D-Forced-Narrow` folder and run
    `START-FORCED-NARROW-RESERVE.cmd`.
 
+`PATCH-CPS.cmd` is the only file the user needs to run. The `_internal` folder
+contains its PowerShell engine and does not need to be opened or modified.
+
 The default installation checked by the patcher is:
 
 ```text

@@ -11,9 +11,10 @@ $ExecutableName = 'EX4173A.exe'
 $ExpectedOriginalHash = '3F89CC6B042E1908B94F7146AF8235F8B5D585C028B5AEB6056BF79E353B08B2'
 $ExpectedPatchedHash = '8FF562856D6B26254D1A9205A5DAB0576C7F914B3972505E6808D9809518E245'
 $DefaultInstallFolder = 'C:\Program Files (x86)\Icom\CS-F5330D'
+$PackageRoot = Split-Path -Path $PSScriptRoot -Parent
 
 if ([string]::IsNullOrWhiteSpace($OutputFolder)) {
-    $OutputFolder = Join-Path $PSScriptRoot 'CS-F5330D-Forced-Narrow'
+    $OutputFolder = Join-Path $PackageRoot 'CS-F5330D-Forced-Narrow'
 }
 
 function Get-Sha256([string]$Path) {
@@ -105,7 +106,7 @@ if ($SourceFolder) {
 }
 else {
     $Candidates = @(
-        (Join-Path $PSScriptRoot 'CS-F5330D'),
+        (Join-Path $PackageRoot 'CS-F5330D'),
         $DefaultInstallFolder
     )
     if ($env:ProgramFiles) {
