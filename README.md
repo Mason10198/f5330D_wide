@@ -1,131 +1,125 @@
-# f5330d_wide
+# CS-F5330D Forced Narrow CPS Patch
 
-`f5330d_wide` is a small command-line utility that reads and changes the
-protected **Forced Narrow** setting on Icom IC-F5330D and IC-F6330D radios over
-Ethernet.
+This project patches a user-supplied copy of Icom CS-F5330D Revision 1.50 so
+its native protected **Forced Narrow** property can be edited in Maker Reserved
+mode.
 
-## Why this tool exists
+The patch does not contain or download Icom software, firmware, codeplugs, or
+radio calibration data. It verifies the user's installed CPS, copies the whole
+CPS folder to a separate writable location, patches only that copy, and verifies
+the finished executable.
 
-On affected radios, **Forced Narrow** is held on by protected programming data.
-When it is on, the radio forces channel bandwidth to Narrow regardless of the
-bandwidth selected for an individual memory channel.
+## Why patch CPS?
 
-The normal controls do not resolve this behavior:
+Some U.S.-market IC-F5330D and IC-F6330D radios keep a protected Forced Narrow
+value enabled. While it is enabled, the radio forces analog channels to narrow
+bandwidth regardless of their individual channel settings. Changing the normal
+**Forced Narrow** row does not persist, and the documented **Forced Narrow
+Change** option does not override the protected value.
 
-- Setting **Forced Narrow** to `OFF` in CS-F5330D does not persist. The radio
-  restores it to `ON` after programming, and a subsequent read shows it on
-  again.
-- Enabling the documented **Forced Narrow Change** option does not allow the
-  setting to be changed.
+Different radio revisions can expose different clone-memory layouts. Using the
+native CPS property leaves model-specific data handling, checksums, complete
+writes, and readback to Icom's software instead of duplicating those undocumented
+details in a separate programming utility.
 
-This utility changes the protected Forced Narrow value through the complete
-Maker Reserved programming image instead of relying on the normal CPS control.
-It then reads the radio back and verifies that the value remained changed and
-that no unexpected readable programming data changed.
+## Supported CPS
 
-> [!NOTE]
-> Turning **Forced Narrow** off does not configure channels for wide bandwidth.
-> Each applicable channel must still be programmed for the desired bandwidth
-> in CPS.
+The patcher accepts only this exact executable:
 
-> [!CAUTION]
-> This is an independent, experimental project. It is not affiliated with,
-> authorized by, supported by, or endorsed by Icom Inc.
->
-> Changing this setting does not grant permission to transmit or make a radio
-> legal for a particular service. Radio spectrum, channel bandwidth, equipment
-> approval, programming, and operator-licensing rules vary by country and
-> service. Use only frequencies, bandwidths, power levels, and emission types
-> permitted by the laws and licence or authorization that apply to you. Do not
-> transmit unless you are legally authorized to do so.
->
-> This software writes programming data to radio hardware and may not work with
-> every hardware or firmware revision. You accept all risk. Keep a known-good
-> backup and stable power and Ethernet throughout every write.
+| Property | Required value |
+|---|---|
+| CPS revision | 1.50 |
+| Executable version | 1.5.0.35 |
+| Filename | `EX4173A.exe` |
+| Original SHA-256 | `3F89CC6B042E1908B94F7146AF8235F8B5D585C028B5AEB6056BF79E353B08B2` |
 
-## Requirements
+The verified patched SHA-256 is:
 
-- Python 3.8 or newer
-- Icom CS-F5330D programming software
-- A stable Ethernet connection to the radio
-- A computer that can reach the radio's IP address
-
-The utility has no third-party Python dependencies and runs on Windows, macOS,
-and Linux. Creating the required CS-F5330D backup requires Windows.
-
-## Create a backup first
-
-The utility does **not** create a backup. Before using it:
-
-1. Start CS-F5330D in Maker Reserved mode with `EX4173A.exe /reserve`.
-2. Read the radio.
-3. Save the result as a native `.icf` file.
-4. Close CS-F5330D.
-
-The default installation can be started from PowerShell with:
-
-```powershell
-& "C:\Program Files (x86)\Icom\CS-F5330D\EX4173A.exe" /reserve
+```text
+8FF562856D6B26254D1A9205A5DAB0576C7F914B3972505E6808D9809518E245
 ```
 
-When installed at that location, the utility offers to open CPS in Maker
-Reserve mode for you.
+Any other executable is rejected without modification.
 
-Keep the `.icf` somewhere safe. It is the recovery copy of the radio's original
-programming. Use a freshly read backup from the same radio; the utility rejects
-an incomplete or mismatched file.
+## Create the patched CPS
 
-## Run the utility
+1. Install CS-F5330D Revision 1.50 normally.
+2. Download and extract this repository to a writable folder.
+3. Double-click `PATCH-CPS.cmd`.
+4. If the default installation is not found, enter the folder containing your
+   original `EX4173A.exe`.
+5. When complete, open the generated `CS-F5330D-Forced-Narrow` folder and run
+   `START-FORCED-NARROW-RESERVE.cmd`.
 
-The simplest method is interactive:
+The default installation checked by the patcher is:
 
-```console
-python f5330d_wide.py
+```text
+C:\Program Files (x86)\Icom\CS-F5330D
 ```
 
-Follow the prompts. You can browse for the `.icf`, paste its path, or drag the
-file into the terminal.
+The original installation is never modified. To remove the patched copy, close
+CPS and delete the generated `CS-F5330D-Forced-Narrow` folder.
 
-The backup can also be supplied directly:
+## Change Forced Narrow
 
-```console
-python f5330d_wide.py BACKUP.icf
-```
+Maker Reserved files contain radio-specific programming and calibration data.
+Never write a blank file or a file read from another radio.
 
-The default radio address is `192.168.0.1:53000`. To use another address:
+1. Connect the target radio using stable power and Ethernet.
+2. Start `START-FORCED-NARROW-RESERVE.cmd`.
+3. Read the radio and immediately save an untouched Maker Reserved `.icf`
+   backup. Store another copy somewhere safe.
+4. Save a separate working copy.
+5. Open **Maker Reserved** and set **Set Mode Access** to `OFF`.
+6. In the patched CPS only, that row is a proxy for the protected native
+   **Forced Narrow** property. It no longer changes the real Set Mode Access
+   setting.
+7. Open **Common > Common > Others** and set the ordinary **Forced Narrow** row
+   to `OFF`.
+8. Set each desired analog channel's **Bandwidth** to `Wide`.
+9. Recheck the proxy row, ordinary Forced Narrow row, frequencies, and channel
+   bandwidths, then write the working file to the radio.
+10. Do not interrupt power or communications. After the write completes,
+    power-cycle the radio.
+11. Read the radio again with the patched CPS and verify that both Forced Narrow
+    values remain `OFF`.
 
-```console
-python f5330d_wide.py --host 192.168.10.1 --port 53000 BACKUP.icf
-```
+To restore the original protected setting, open the untouched Maker Reserved
+backup in the patched CPS, write it to the same radio, power-cycle, and read it
+back for verification.
 
-On systems where Python 3 is named `python3`, substitute `python3` in these
-commands. Run `python f5330d_wide.py --help` to see all options. Set the standard
-`NO_COLOR` environment variable if plain terminal output is preferred.
+## How the patch works
 
-## Network setup
+CS-F5330D already contains the hidden native `ForcedNarrow` property. The patch
+changes two .NET UI method tokens so the existing **Set Mode Access** row calls
+`get_ForcedNarrow()` and `set_ForcedNarrow(Boolean)` instead. Four executable
+bytes change; no firmware or radio programming data is embedded or modified by
+the patcher itself.
 
-The computer must already be able to reach the radio over IP; this utility does
-not change network-adapter settings.
+The strict original and patched hashes protect against applying fixed offsets
+to a different CPS build. The generated CPS folder is created transactionally:
+an incomplete or incorrectly hashed build is not published as usable output.
 
-For a radio using the default `192.168.0.1` address, a directly connected
-computer or one on the same Ethernet switch can use an unused address such as
-`192.168.0.99` with subnet mask `255.255.255.0`. Do not assign the radio's own
-address to the computer.
+Changing an executable necessarily invalidates its original Authenticode
+signature. Windows or security software may therefore warn about the patched
+copy. The patcher's final SHA-256 check verifies the exact expected four-byte
+result, but it does not recreate Icom's signature.
 
-## Built-in safeguards
+## Safety and legal notice
 
-Before writing, the utility verifies the Maker Reserved file, radio identity,
-ESN, clone-memory layout, and readable programming data. It combines the backup
-with checksums read from the target radio, changes only Forced Narrow, and
-refuses to continue if the backup does not match.
+This is an independent experimental project. It is not affiliated with,
+authorized by, supported by, or endorsed by Icom Inc.
 
-After writing, it waits for the radio to restart, reads it again, and reports
-success only when Forced Narrow has the requested value and no unexpected
-readable data changed.
+Changing this setting does not authorize transmission or make a radio legal for
+a particular service. Follow all laws, licence conditions, equipment rules,
+channel plans, emission limits, and bandwidth restrictions that apply to you.
+Transmit only when properly authorized.
 
-The protocol implementation was developed from CS-F5330D packet captures and
-tested in both directions on two variant `32B` radios. Other hardware and
-firmware revisions remain experimental.
+Wide and narrow FM normally have the same carrier power. Verify deviation or
+occupied bandwidth with suitable test equipment, a dummy load, and a properly
+rated attenuator or coupler. Never connect a transmitter directly to an SDR or
+receiver input.
 
-If a write is interrupted or the radio does not behave as expected, stop using
-the utility and restore the known-good Maker Reserved `.icf` with CS-F5330D.
+Modified programming software and Maker Reserved writes carry risk. Keep an
+untouched backup from the exact radio, use stable power and communications, and
+accept responsibility for the results.
